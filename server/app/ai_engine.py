@@ -77,16 +77,278 @@ def _fallback_analysis(case_meta: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _build_structured_sections(case_meta: Dict[str, Any], base_analysis: Dict[str, Any]) -> Dict[str, Any]:
+    """Build deterministic structured tables for Case Information, Summary, Chronology, and History."""
+    case_no = case_meta.get("case_no", "")
+    category = case_meta.get("category", "WP(C)")
+    reg_no = case_meta.get("registration_number", case_no)
+    filing_no = case_meta.get("filing_number", "N/A")
+    cnr_no = case_meta.get("cnr_number", "N/A")
+    filing_date = case_meta.get("filing_date", "N/A")
+    reg_date = case_meta.get("registration_date", "N/A")
+    judge = case_meta.get("judge_name", "Hon'ble High Court Judge")
+    stage = case_meta.get("status", "Pending")
+    next_hearing = case_meta.get("next_hearing_date", "Not Scheduled")
+    petitioner = case_meta.get("petitioner", "Petitioner")
+    pet_adv = case_meta.get("petitioner_advocate", "Advocate on Record")
+    respondents = case_meta.get("respondents", [])
+    referred = case_meta.get("referred_case", "")
+    hearings = case_meta.get("hearings", [])
+    comms = case_meta.get("communications", [])
+    docs_meta = case_meta.get("documents_meta", [])
+    division = case_meta.get("concerned_division", "Concerned Division")
+
+    # 1. Case Information tables
+    case_info = {
+        "registration_details": [
+            {"field": "Court", "details": "High Court of Orissa, Cuttack"},
+            {"field": "Case No.", "details": reg_no or case_no},
+            {"field": "Diary / Filing No.", "details": filing_no or "N/A"},
+            {"field": "CNR No.", "details": cnr_no or "N/A"},
+            {"field": "Filing Date", "details": filing_date or "N/A"},
+            {"field": "Registration Date", "details": reg_date or "N/A"},
+            {"field": "Case Type", "details": case_meta.get("case_type", "CIVIL")},
+            {"field": "Category", "details": f"{category} — {case_meta.get('subject', 'Litigation Matter')}"},
+            {"field": "Bench", "details": f"Single Bench, {judge}" if judge else "High Court Bench"},
+            {"field": "Stage", "details": stage},
+            {"field": "Next Hearing", "details": next_hearing},
+            {"field": "DoWR Branch", "details": "Legal Cell, Department of Water Resources"},
+            {"field": "Government's Role", "details": "Opposite Parties / Respondents" if category != "CONTC" else "Opposite Parties (Alleged Contemnors)"},
+        ],
+        "linked_cases": [
+            {"case": referred, "outcome": "Parent / Referred proceeding linked in LMS Case Report"}
+        ] if referred else [],
+        "petitioner": f"{petitioner} (Advocate: {pet_adv or 'On Record'})",
+        "opposite_parties": respondents or [division, "Department of Water Resources, Govt. of Odisha"],
+        "government_counsel": [
+            {"name": h.get("advocate", "State Counsel"), "role": f"Appeared on {h.get('date', '')} ({h.get('cause_list', '')})"}
+            for h in hearings
+        ] or [{"name": "Office of the Advocate General", "role": "State Counsel"}],
+        "hearings_so_far": [
+            {
+                "date": h.get("date", ""),
+                "cause_list": h.get("cause_list", ""),
+                "purpose": h.get("purpose", ""),
+                "result": f"Listed before {h.get('judge', judge)}",
+            }
+            for h in hearings
+        ],
+        "documents_on_record": [
+            {"document": d.get("name", ""), "date": f"{d.get('page_count', 1)} pages"}
+            for d in docs_meta
+        ],
+        "ag_communications": comms,
+        "pending_from_dowr": [
+            base_analysis.get("pending_action", f"Coordinate with {division} for updated status."),
+            "Ensure certified copies of latest court orders are uploaded to LMS.",
+        ],
+    }
+
+    # 2. Case Summary (7-section template — uses AI-elaborated content when available)
+    ai_brief_facts = base_analysis.get("brief_facts") or [
+        base_analysis.get("summary", ""),
+        f"Concerned field office / division mapped in LMS: {division}.",
+    ]
+    ai_court_orders = base_analysis.get("court_orders") or base_analysis.get("court_directions", [])
+    ai_dept_action = base_analysis.get("department_action") or [
+        f"Documents currently on record: {len(docs_meta)} case files ({', '.join(d.get('name', '') for d in docs_meta[:4])}).",
+        f"AG Office communications recorded: {len(comms)}." if comms else "No pending AG communication recorded in Case Report.",
+    ]
+    ai_favour = base_analysis.get("examination_in_favour") or [
+        "Departmental records and filed affidavits are indexed for verification.",
+        "Para-wise factual position can be placed before Standing Counsel.",
+    ]
+    ai_concerns = base_analysis.get("examination_concerns") or [
+        "Contempt / personal appearance risk if compliance or showcause affidavit is delayed."
+        if category.upper() == "CONTC"
+        else "Ensure rejoinder / representation averments are verified with field division before next action."
+    ]
+    ai_options = base_analysis.get("decision_options") or [
+        {
+            "option": "Option A – Defend / File Compliance & Showcause Affidavit",
+            "description": f"Obtain verified inputs from {division} and file affidavit well before {next_hearing}.",
+        },
+        {
+            "option": "Option B – Seek Further Instructions from Competent Authority",
+            "description": "Escalate to Administrative Department / E-in-C for policy or financial concurrence if required.",
+        },
+    ]
+    ai_steps = base_analysis.get("immediate_steps") or [
+        base_analysis.get("pending_action", f"Obtain inputs from {division}."),
+        "Coordinate with Appearing State Counsel / AG Office prior to next listing.",
+        "Upload finalized affidavit / compliance copy to LMS 3.0.",
+    ]
+
+    case_summary = {
+        "title": f"Case Summary – {case_no}",
+        "subtitle": "Department of Water Resources, Government of Odisha – Legal Cell",
+        "subject_line": base_analysis.get("subject_line") or f"{case_no} filed by {petitioner} — Current stage: {stage}. Case summary for decision.",
+        "case_particulars": [
+            {"particular": "Court", "details": "High Court of Orissa, Cuttack"},
+            {"particular": "Case No. / CNR", "details": f"{reg_no or case_no} / {cnr_no or 'N/A'}"},
+            {"particular": "Filing / Registration", "details": f"{filing_date or 'N/A'} / {reg_date or 'N/A'} (Diary No. {filing_no or 'N/A'})"},
+            {"particular": "Nature", "details": f"{category} — {case_meta.get('subject', 'Departmental Litigation')}"},
+            {"particular": "Bench", "details": judge or "Hon'ble High Court Bench"},
+            {"particular": "Parent Case", "details": referred or "N/A"},
+            {"particular": "Petitioner", "details": petitioner or "N/A"},
+            {"particular": "Petitioner's Counsel", "details": pet_adv or "Advocate on Record"},
+            {"particular": "Opp. Parties / Respondents", "details": "; ".join(respondents[:4]) if respondents else division},
+            {"particular": "Present Stage", "details": stage},
+            {"particular": "Next Date of Hearing", "details": next_hearing},
+        ],
+        "brief_facts": ai_brief_facts,
+        "court_orders": ai_court_orders,
+        "department_action": ai_dept_action,
+        "present_status_hearings": [
+            {
+                "date": h.get("date", ""),
+                "purpose": f"{h.get('purpose', '')} ({h.get('cause_list', '')})",
+                "outcome": f"Heard by {h.get('judge', judge)}",
+            }
+            for h in hearings
+        ],
+        "examination_in_favour": ai_favour,
+        "examination_concerns": ai_concerns,
+        "decision_options": ai_options,
+        "immediate_steps": ai_steps,
+    }
+
+    # 3. Case Chronology (Phase-wise Date | Event | Reference tables)
+    chronology_rows = [
+        {"date": filing_date or "On Record", "event": f"{case_no} filed by {petitioner}", "reference": f"Filing No. {filing_no or 'LMS Record'}"},
+    ]
+    if reg_date:
+        chronology_rows.append({"date": reg_date, "event": f"Case registered as {reg_no}", "reference": "High Court / LMS Case Report"})
+    for cm in comms:
+        chronology_rows.append({"date": cm.get("date", ""), "event": cm.get("subject", "AG Communication"), "reference": f"Letter No. {cm.get('letter_no', '-')}"})
+    for h in hearings:
+        chronology_rows.append({"date": h.get("date", ""), "event": f"Listed: {h.get('purpose', '')} before {h.get('judge', judge)}", "reference": h.get("cause_list", "Cause List")})
+    if next_hearing and next_hearing != "Not Scheduled":
+        chronology_rows.append({"date": next_hearing, "event": f"Next scheduled hearing — Stage: {stage}", "reference": "High Court Cause List"})
+
+    case_chronology = {
+        "title": f"Case Chronology – {case_no}",
+        "subtitle": "Department of Water Resources, Government of Odisha – Legal Cell",
+        "intro": f"Chronological progression of {case_no} ({category}) — current stage: {stage}, next hearing: {next_hearing}.",
+        "phases": base_analysis.get("chronology_phases") or [
+            {
+                "heading": "A. Primary / Referred Proceeding",
+                "rows": [
+                    {"date": "Parent Matter", "event": f"Linked / Referred proceeding: {referred}", "reference": "LMS Case Report"}
+                ] if referred else [
+                    {"date": filing_date or "Initial", "event": f"Cause of action / Writ petition initiated by {petitioner}", "reference": "Petition Record"}
+                ],
+            },
+            {
+                "heading": f"B. Proceedings in {case_no}",
+                "rows": chronology_rows,
+            },
+        ],
+        "related_cases": base_analysis.get("related_cases") or [],
+        "note": "Dates and hearing particulars are extracted from LMS Case Report and indexed case PDFs.",
+    }
+
+    # 4. Case History (LMS 3.0 Timeline + 4-part Court Proceedings tables)
+    proceedings_rows = []
+    for idx, h in enumerate(hearings, start=1):
+        next_d = hearings[idx]["date"] if idx < len(hearings) else next_hearing
+        proceedings_rows.append({
+            "sl_no": idx,
+            "date": h.get("date", ""),
+            "bench": f"{h.get('bench', 'Single Bench')}, {h.get('judge', judge)}",
+            "cause_list_details": f"{h.get('cause_list', '')}, Item No. {h.get('item_no', '-')}",
+            "purpose": h.get("purpose", ""),
+            "advocate": h.get("advocate", "State Counsel"),
+            "outcome": "Matter heard / adjourned",
+            "next_date": next_d or "-",
+        })
+    if next_hearing and next_hearing != "Not Scheduled":
+        proceedings_rows.append({
+            "sl_no": len(proceedings_rows) + 1,
+            "date": next_hearing,
+            "bench": "To be updated",
+            "cause_list_details": "To be updated",
+            "purpose": stage,
+            "advocate": "To be updated",
+            "outcome": "Awaiting proceedings",
+            "next_date": "-",
+        })
+
+    case_history = {
+        "particulars": [
+            {"particular": "Case Number", "details": case_no},
+            {"particular": "Diary Filing No.", "details": filing_no or "N/A"},
+            {"particular": "Department", "details": "Water Resources Department"},
+            {"particular": "Case Category", "details": "Contempt Case" if category.upper() == "CONTC" else f"{category} Matter"},
+            {"particular": "Present Status", "details": stage},
+            {"particular": "Next Date of Hearing", "details": next_hearing},
+        ],
+        "timeline": [
+            *(
+                [{
+                    "date": next_hearing,
+                    "purpose": f"Hearing: {stage}",
+                    "order_status": "No Order",
+                    "cause_list_type": "UPCOMING",
+                    "judge": judge or "To be notified",
+                    "advocate": "To be updated",
+                    "stage": stage,
+                    "adjourned_date": "-",
+                    "is_upcoming": True,
+                }] if next_hearing and next_hearing != "Not Scheduled" else []
+            ),
+            *[
+                {
+                    "date": h.get("date", ""),
+                    "purpose": f"Hearing: {h.get('purpose', '')}",
+                    "order_status": "No Order",
+                    "cause_list_type": h.get("cause_list", "Daily List"),
+                    "judge": h.get("judge", judge),
+                    "advocate": h.get("advocate", "State Counsel"),
+                    "stage": h.get("purpose", ""),
+                    "adjourned_date": hearings[i + 1]["date"] if i + 1 < len(hearings) else next_hearing,
+                    "is_upcoming": False,
+                    "bench": h.get("bench", "Single Bench"),
+                    "court_room": h.get("court_room", "-"),
+                    "item_no": h.get("item_no", "-"),
+                }
+                for i, h in reversed(list(enumerate(hearings)))
+            ],
+        ],
+        "proceedings_table": proceedings_rows,
+        "present_position": [
+            f"The matter was last listed on {hearings[-1]['date']} before the Hon'ble Court." if hearings else "Case registered in LMS.",
+            f"The next date of hearing is: {next_hearing}.",
+            f"Current stage in LMS: {stage}.",
+            "Further proceedings and compliance are to be updated after the next hearing.",
+        ],
+        "department_actions": [
+            {"sl_no": 1, "action_point": base_analysis.get("pending_action", "Prepare and submit required affidavit / inputs"), "status": "Requested" if category.upper() == "CONTC" else "In Progress"},
+            {"sl_no": 2, "action_point": "Coordination with the appearing Government Advocate", "status": "To be updated"},
+            {"sl_no": 3, "action_point": "Monitoring of the next hearing date", "status": "Pending"},
+        ],
+    }
+
+    return {
+        "case_info": case_info,
+        "case_summary": case_summary,
+        "case_chronology": case_chronology,
+        "case_history": case_history,
+    }
+
+
 def generate_case_analysis(case_meta: Dict[str, Any], extracted_text: str) -> Dict[str, Any]:
-    """Use Gemini to generate structured 1-page analysis JSON, with safe fallback."""
+    """Use Gemini to generate structured 1-page analysis + 5-part tabular sections, with safe fallback."""
+    fallback = _fallback_analysis(case_meta)
     client = _get_client()
     if client is None:
-        return _fallback_analysis(case_meta)
+        fallback.update(_build_structured_sections(case_meta, fallback))
+        return fallback
 
-    snippet = extracted_text[:28000]
-    prompt = f"""You are an expert Legal AI Assistant for the Department of Water Resources (DoWR), Government of Odisha.
+    snippet = extracted_text[:36000]
+    prompt = f"""You are an expert Legal AI Assistant for the Department of Water Resources (DoWR), Government of Odisha – Legal Cell.
 Analyze ONLY the following single case ({case_meta.get('case_no')}, Category: {case_meta.get('category')}).
-Do not invent facts or mix any other case.
+Write concisely yet thoroughly in official DoWR Legal Cell style (like a formal Case Summary & Case Chronology note for decision). Do not invent facts or mix any other case.
 
 Case Metadata:
 - Case No: {case_meta.get('case_no')}
@@ -104,7 +366,16 @@ Extracted Case Documents:
 
 Return a valid JSON object with EXACTLY these keys:
 - "summary": string (2-3 sentence executive summary grounded in the documents)
+- "subject_line": string (formal 1-line Sub: summary of parties, parent case if any, and purpose)
+- "brief_facts": array of 3 to 5 concise, factual strings (service/recruitment/land background, petitioner's claim, and core dispute from the PDFs)
+- "court_orders": array of 2 to 4 concise strings (specific High Court orders, dates, and directions from the PDFs)
+- "department_action": array of 2 to 4 concise strings (speaking orders, counter/compliance affidavits filed, rejoinder, AG memos, and grounds taken by DoWR)
+- "examination_in_favour": array of 2 to 3 concise points favouring the Department
+- "examination_concerns": array of 2 to 3 concise risk points or gaps needing attention
+- "decision_options": array of 2 objects with keys "option" and "description" (Option A and Option B with risk assessment)
+- "immediate_steps": array of 3 to 5 numbered action items for DoWR
 - "chronology": array of strings (key dated events)
+- "chronology_phases": array of 2 objects, each with "heading" (e.g. "A. Background & Service/Factual History" and "B. Court Proceedings & Departmental Actions") and "rows" (array of {{"date": "...", "event": "...", "reference": "..."}})
 - "court_directions": array of strings (specific court directions/compliance requirements)
 - "deadline": string (next hearing or compliance deadline)
 - "personal_appearance_risk": boolean (true if CONTC/contempt or personal appearance risk exists)
@@ -123,12 +394,13 @@ Return a valid JSON object with EXACTLY these keys:
         raw = (response.text or "").strip()
         raw = re.sub(r"^```json\s*|\s*```$", "", raw)
         parsed = json.loads(raw)
-        fallback = _fallback_analysis(case_meta)
         for k, v in fallback.items():
             parsed.setdefault(k, v)
+        parsed.update(_build_structured_sections(case_meta, parsed))
         return parsed
     except Exception:
-        return _fallback_analysis(case_meta)
+        fallback.update(_build_structured_sections(case_meta, fallback))
+        return fallback
 
 
 def _clean_answer_text(text: str) -> str:

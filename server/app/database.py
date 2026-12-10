@@ -108,6 +108,18 @@ def upsert_case(record: Dict[str, Any]) -> None:
         conn.close()
 
 
+def delete_stale_folder_cases(folder_name: str, active_case_no: str) -> None:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM cases WHERE folder_name = ? AND case_no != ?",
+            (folder_name, active_case_no),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
     data = dict(row)
     data["documents"] = json.loads(data.pop("documents_json", "[]"))

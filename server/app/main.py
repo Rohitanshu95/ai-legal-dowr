@@ -12,8 +12,7 @@ from routes import cases, chat, drafts, kpis
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    if not list_cases():
-        sync_local_cases()
+    sync_local_cases(force_ai=False)
     yield
 
 

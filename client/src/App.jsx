@@ -9,7 +9,7 @@ import AiAssistant from "./pages/AiAssistant";
 const TABS = [
   { id: "dashboard", label: "1. Dashboard KPIs", icon: LayoutDashboard },
   { id: "cases", label: "2. Case List", icon: List },
-  { id: "analysis", label: "3. 1-Page Analysis", icon: FileSearch },
+  { id: "analysis", label: "3. Case Analysis", icon: FileSearch },
   { id: "chat", label: "4. AI Assistant", icon: MessageSquare },
 ];
 
@@ -78,11 +78,10 @@ export default function App() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    active
-                      ? "bg-blue-600 text-white"
-                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                  }`}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${active
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                    }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
                   {tab.label}

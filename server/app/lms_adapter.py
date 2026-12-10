@@ -2,8 +2,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 from app.config import DATA_DIR
-from app.database import list_cases, update_sync_meta, upsert_case
-from app.pdf_extractor import extract_pdf_pages, parse_case_report
+from app.database import delete_stale_folder_cases, list_cases, update_sync_meta, upsert_case
+from app.pdf_extractor import extract_pdf_pages, parse_case_report, parse_metadata_from_case_pdfs
 from app.vector_store import chunk_pages, index_case_chunks
 from app.ai_engine import generate_case_analysis
 
@@ -60,6 +60,7 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
     ]
 
     existing_map = {c["case_no"]: c for c in list_cases()}
+    existing_folders = {c.get("folder_name"): c for c in existing_map.values()}
     synced_cases: List[str] = []
 
     for folder in case_folders:
@@ -70,28 +71,19 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
         if not pdf_files:
             continue
 
-        report_pdfs = [p for p in pdf_files if p.name.lower().startswith("case_report")]
-        if report_pdfs:
-            meta = parse_case_report(report_pdfs[0])
-        else:
-            meta = {
-                "case_no": folder.name,
-                "category": "CONTC" if "CONTC" in folder.name.upper() else "WP(C)",
-                "status": "Pending",
-                "next_hearing_date": "Not Scheduled",
-                "judge_name": "",
-                "subject": "",
-                "filing_date": "",
-                "petitioner": "",
-                "office_name": "Department of Water Resources, Govt. of Odisha",
-                "concerned_division": "Water Resources Department, Bhubaneswar",
-                "referred_case": "",
-            }
+        # Fast skip on startup if folder is already synced with full 5-part analysis & same PDF count
+        cached = existing_folders.get(folder.name)
+        if (
+            not force_ai
+            and cached
+            and cached.get("ai_analysis", {}).get("case_info")
+            and cached.get("ai_analysis", {}).get("subject_line")
+            and len(cached.get("documents", [])) == len(pdf_files)
+        ):
+            synced_cases.append(cached["case_no"])
+            continue
 
-        case_no = meta["case_no"]
-        category = meta["category"]
-
-        # Extract all PDFs strictly for this case folder
+        # Extract all PDFs strictly for this case folder first
         documents_meta: List[Dict[str, Any]] = []
         all_chunks: List[Dict[str, Any]] = []
         combined_text_parts: List[str] = []
@@ -110,12 +102,23 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
             doc_text = "\n".join(f"[Page {p['page']}] {p['text']}" for p in pages[:8])
             combined_text_parts.append(f"=== {pdf_file.name} ===\n{doc_text}")
 
+        extracted_pdf_text = "\n\n".join(combined_text_parts)
+
+        report_pdfs = [p for p in pdf_files if p.name.lower().startswith("case_report")]
+        if report_pdfs:
+            meta = parse_case_report(report_pdfs[0])
+        else:
+            meta = parse_metadata_from_case_pdfs(folder.name, extracted_pdf_text)
+
+        case_no = meta["case_no"]
+        category = meta["category"]
+        delete_stale_folder_cases(folder.name, case_no)
+
         # Index into ChromaDB strictly isolated by case_no
         index_case_chunks(case_no=case_no, category=category, chunks=all_chunks)
-
-        extracted_pdf_text = "\n\n".join(combined_text_parts)
+        meta["documents_meta"] = documents_meta
         existing = existing_map.get(case_no)
-        if existing and existing.get("ai_analysis") and not force_ai:
+        if existing and existing.get("ai_analysis") and existing["ai_analysis"].get("case_info") and not force_ai:
             ai_analysis = existing["ai_analysis"]
         else:
             ai_analysis = generate_case_analysis(meta, extracted_pdf_text)
