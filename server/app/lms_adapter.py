@@ -11,11 +11,52 @@ from app.ai_engine import generate_case_analysis
 EXCLUDED_DIRS = {"chroma_db", "exports", "pdfs", "__pycache__"}
 
 
-def _infer_priority(category: str, status: str) -> str:
+def _parse_days_int(days_left: str) -> int | None:
+    if days_left == "Today":
+        return 0
+    if days_left.endswith(" days"):
+        try:
+            return int(days_left.split()[0])
+        except ValueError:
+            return None
+    return None
+
+
+def _infer_priority(
+    category: str,
+    status: str,
+    days_left: str = "",
+    ai_analysis: Dict[str, Any] | None = None,
+    comms: List[Dict[str, str]] | None = None,
+) -> str:
     cat = category.upper()
     st = status.upper()
-    if cat == "CONTC" or "SHOWCAUSE" in st or "CONTEMPT" in st:
+    ai_analysis = ai_analysis or {}
+    comms = comms or []
+
+    if "DISPOSED" in st:
+        return "Low"
+
+    days_num = _parse_days_int(days_left)
+    has_urgent_ag = any(
+        any(k in (c.get("subject") or "").upper() for k in ("SHOWCAUSE", "COMPLIANCE"))
+        for c in comms
+    )
+
+    if (
+        cat == "CONTC"
+        or "SHOWCAUSE" in st
+        or "CONTEMPT" in st
+        or ai_analysis.get("personal_appearance_risk")
+        or (days_num is not None and 0 <= days_num <= 7)
+        or has_urgent_ag
+    ):
         return "Critical"
+
+    ai_prio = str(ai_analysis.get("priority", "")).strip().title()
+    if ai_prio in ("Critical", "High", "Medium", "Low"):
+        return ai_prio
+
     if cat == "EXP" or "ADMISSION" in st:
         return "High"
     return "Medium"
@@ -77,7 +118,7 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
             not force_ai
             and cached
             and cached.get("ai_analysis", {}).get("case_info")
-            and cached.get("ai_analysis", {}).get("subject_line")
+            and cached.get("ai_analysis", {}).get("case_summary", {}).get("present_status_notes")
             and len(cached.get("documents", [])) == len(pdf_files)
         ):
             synced_cases.append(cached["case_no"])
@@ -99,7 +140,7 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
             chunks = chunk_pages(pdf_file.name, pages)
             all_chunks.extend(chunks)
 
-            doc_text = "\n".join(f"[Page {p['page']}] {p['text']}" for p in pages[:8])
+            doc_text = "\n".join(f"[Page {p['page']}] {p['text']}" for p in pages[:15])
             combined_text_parts.append(f"=== {pdf_file.name} ===\n{doc_text}")
 
         extracted_pdf_text = "\n\n".join(combined_text_parts)
@@ -123,6 +164,15 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
         else:
             ai_analysis = generate_case_analysis(meta, extracted_pdf_text)
 
+        days_left = _compute_days_left(meta.get("next_hearing_date", ""))
+        priority = _infer_priority(
+            category=category,
+            status=meta.get("status", ""),
+            days_left=days_left,
+            ai_analysis=ai_analysis,
+            comms=meta.get("communications", []),
+        )
+
         primary_pdf = _pick_primary_pdf(pdf_files)
         record = {
             "case_no": case_no,
@@ -135,8 +185,8 @@ def sync_local_cases(force_ai: bool = False) -> Dict[str, Any]:
             "judge_name": meta.get("judge_name", ""),
             "status": meta.get("status", "Pending"),
             "next_hearing_date": meta.get("next_hearing_date", "Not Scheduled"),
-            "days_left": _compute_days_left(meta.get("next_hearing_date", "")),
-            "priority": _infer_priority(category, meta.get("status", "")),
+            "days_left": days_left,
+            "priority": priority,
             "referred_case": meta.get("referred_case", ""),
             "pdf_path": f"/pdfs/{folder.name}/{primary_pdf.name}",
             "documents": documents_meta,

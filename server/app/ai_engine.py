@@ -199,6 +199,10 @@ def _build_structured_sections(case_meta: Dict[str, Any], base_analysis: Dict[st
         "brief_facts": ai_brief_facts,
         "court_orders": ai_court_orders,
         "department_action": ai_dept_action,
+        "present_status_notes": base_analysis.get("present_status_notes") or [
+            f"Current stage in LMS: {stage}. Next hearing date: {next_hearing}.",
+            f"AG Office communications recorded: {len(comms)}." if comms else "Monitor LMS for upcoming AG Office communications.",
+        ],
         "present_status_hearings": [
             {
                 "date": h.get("date", ""),
@@ -345,10 +349,10 @@ def generate_case_analysis(case_meta: Dict[str, Any], extracted_text: str) -> Di
         fallback.update(_build_structured_sections(case_meta, fallback))
         return fallback
 
-    snippet = extracted_text[:36000]
-    prompt = f"""You are an expert Legal AI Assistant for the Department of Water Resources (DoWR), Government of Odisha – Legal Cell.
-Analyze ONLY the following single case ({case_meta.get('case_no')}, Category: {case_meta.get('category')}).
-Write concisely yet thoroughly in official DoWR Legal Cell style (like a formal Case Summary & Case Chronology note for decision). Do not invent facts or mix any other case.
+    snippet = extracted_text[:48000]
+    prompt = f"""You are a Senior Legal Officer in the Department of Water Resources (DoWR), Government of Odisha – Legal Cell.
+Prepare a thorough, decision-ready Case Summary and Case Chronology ONLY for {case_meta.get('case_no')} (Category: {case_meta.get('category')}), matching the exact depth and style of a formal DoWR Legal Cell note.
+Include exact dates, letter/memo numbers, office orders, party names, case numbers, rules/resolutions, and financial or contempt implications found in the documents. Do not invent facts or mix any other case.
 
 Case Metadata:
 - Case No: {case_meta.get('case_no')}
@@ -366,19 +370,22 @@ Extracted Case Documents:
 
 Return a valid JSON object with EXACTLY these keys:
 - "summary": string (2-3 sentence executive summary grounded in the documents)
-- "subject_line": string (formal 1-line Sub: summary of parties, parent case if any, and purpose)
-- "brief_facts": array of 3 to 5 concise, factual strings (service/recruitment/land background, petitioner's claim, and core dispute from the PDFs)
-- "court_orders": array of 2 to 4 concise strings (specific High Court orders, dates, and directions from the PDFs)
-- "department_action": array of 2 to 4 concise strings (speaking orders, counter/compliance affidavits filed, rejoinder, AG memos, and grounds taken by DoWR)
-- "examination_in_favour": array of 2 to 3 concise points favouring the Department
-- "examination_concerns": array of 2 to 3 concise risk points or gaps needing attention
-- "decision_options": array of 2 objects with keys "option" and "description" (Option A and Option B with risk assessment)
-- "immediate_steps": array of 3 to 5 numbered action items for DoWR
+- "subject_line": string (formal Sub: line naming petitioner, main opposite party, parent case if any, and "Case summary for decision.")
+- "brief_facts": array of 4 to 6 detailed factual paragraphs (background, service/recruitment/land details, petitioner's claim, and relied-upon precedents from the PDFs)
+- "court_orders": array of 3 to 5 detailed paragraphs (specific High Court orders, dates, directions, compliance timelines, and service dates)
+- "department_action": array of 3 to 5 detailed paragraphs (speaking orders, counter/compliance affidavits filed, rejoinder, AG memos, and specific legal/factual grounds taken by DoWR)
+- "present_status_notes": array of 2 to 4 paragraphs (filing details, AG Office reminders/deadlines, pending affidavits, and missing order copies)
+- "examination_in_favour": array of 3 to 4 detailed legal/factual points favouring the Department
+- "examination_concerns": array of 3 to 6 detailed risk points, weak grounds, compliance gaps, or financial/contempt exposure
+- "decision_options": array of 2 objects with keys "option" and "description" (Option A – Defend / Contest, Option B – Comply / Alternative, each ending with explicit "Risk: ...")
+- "immediate_steps": array of 4 to 5 concrete numbered action steps for DoWR
 - "chronology": array of strings (key dated events)
-- "chronology_phases": array of 2 objects, each with "heading" (e.g. "A. Background & Service/Factual History" and "B. Court Proceedings & Departmental Actions") and "rows" (array of {{"date": "...", "event": "...", "reference": "..."}})
+- "chronology_phases": array of 2 to 3 objects, each with "heading" (e.g. "A. Background & Service/Factual History", "B. Parent Writ / Earlier Proceedings", "C. Current Proceeding") and "rows" (array of {{"date": "...", "event": "...", "reference": "..."}})
 - "court_directions": array of strings (specific court directions/compliance requirements)
 - "deadline": string (next hearing or compliance deadline)
 - "personal_appearance_risk": boolean (true if CONTC/contempt or personal appearance risk exists)
+- "priority": string (exactly one of "Critical", "High", "Medium", "Low" — use "Critical" for CONTC/contempt/showcause/personal appearance risk/hearing within 7 days/urgent AG compliance notice; "High" for EXP/Admission/pending counter affidavit; "Medium" for routine active WP(C)/Rejoinder; "Low" for Disposed cases)
+- "priority_reason": string (1 short sentence explaining why this priority was assigned)
 - "pending_action": string (clear next action for DoWR/division)
 - "draft_requisition_letter": string (concise formal requisition letter to the concerned division)
 """

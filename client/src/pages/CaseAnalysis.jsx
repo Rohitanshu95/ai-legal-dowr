@@ -349,8 +349,15 @@ export default function CaseAnalysis({ cases = [], caseNo, onSelectCase, onOpenC
             </div>
           </div>
 
-          <div className="space-y-2">
-            <h4 className="text-sm font-bold text-slate-900">5. Present status — Hearings so far</h4>
+          <div className="space-y-2.5">
+            <h4 className="text-sm font-bold text-slate-900">5. Present status</h4>
+            {(caseSummary.present_status_notes || []).length > 0 && (
+              <div className="space-y-1.5 text-xs text-slate-800">
+                {caseSummary.present_status_notes.map((n, i) => (
+                  <p key={i}><strong>5.{i + 1}</strong> {n}</p>
+                ))}
+              </div>
+            )}
             <DocTable
               headers={["Date", "Purpose", "Outcome"]}
               rows={(caseSummary.present_status_hearings || []).map((h) => [h.date, h.purpose, h.outcome])}

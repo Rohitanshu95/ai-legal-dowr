@@ -60,6 +60,7 @@ export default function CaseList({ cases, onOpenAnalysis }) {
           <option value="Critical">Critical</option>
           <option value="High">High</option>
           <option value="Medium">Medium</option>
+          <option value="Low">Low</option>
         </select>
       </div>
 
