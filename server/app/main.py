@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.config import DATA_DIR
+from app.config import DATA_DIR, LANGFUSE_ENABLED, init_langfuse
 from app.database import init_db, list_cases
 from app.lms_adapter import sync_local_cases
 from routes import cases, chat, drafts, kpis
@@ -11,9 +11,14 @@ from routes import cases, chat, drafts, kpis
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_langfuse()
     init_db()
     sync_local_cases(force_ai=False)
     yield
+    if LANGFUSE_ENABLED:
+        from langfuse import get_client
+
+        get_client().flush()
 
 
 app = FastAPI(

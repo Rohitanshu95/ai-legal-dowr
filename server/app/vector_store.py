@@ -1,6 +1,8 @@
 from typing import Any, Dict, List
 import chromadb
 from app.config import CHROMA_DIR
+from langfuse import observe
+from langsmith import traceable
 
 
 _client = None
@@ -83,6 +85,8 @@ def index_case_chunks(case_no: str, category: str, chunks: List[Dict[str, Any]])
     return len(ids)
 
 
+@observe(name="retrieve-case-chunks", as_type="retriever")
+@traceable(name="query_case_chunks", run_type="retriever")
 def query_case_chunks(case_no: str, query: str, top_k: int = 6) -> List[Dict[str, Any]]:
     """Retrieve chunks strictly scoped to a single case_no."""
     collection = get_collection()
@@ -108,6 +112,8 @@ def query_case_chunks(case_no: str, query: str, top_k: int = 6) -> List[Dict[str
     return hits
 
 
+@observe(name="retrieve-precedent-chunks", as_type="retriever")
+@traceable(name="query_other_cases", run_type="retriever")
 def query_other_cases(case_no: str, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
     """Retrieve precedent chunks from other cases when explicitly requested."""
     collection = get_collection()

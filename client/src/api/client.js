@@ -29,21 +29,45 @@ export async function triggerSync(forceAi = false) {
   return res.json();
 }
 
-export async function sendChat(caseNo, question, includePrecedents = false) {
+export async function sendChat(caseNo, question, options = {}) {
+  const normalized =
+    typeof options === "boolean"
+      ? { includePrecedents: options }
+      : options || {};
+
+  const {
+    includePrecedents = false,
+    mode = "auto",
+    draftType = null,
+    history = [],
+  } = normalized;
+
   const res = await fetch(`${API_BASE}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ case_no: caseNo, question, include_precedents: includePrecedents }),
+    body: JSON.stringify({
+      case_no: caseNo,
+      question,
+      include_precedents: includePrecedents,
+      mode,
+      draft_type: draftType,
+      history,
+    }),
   });
   if (!res.ok) throw new Error("Chat request failed");
   return res.json();
 }
 
-export async function downloadDocx(caseNo, docType) {
+export async function downloadDocx(caseNo, docType, customContent = null, customTitle = null) {
   const res = await fetch(`${API_BASE}/draft-docx`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ case_no: caseNo, doc_type: docType }),
+    body: JSON.stringify({
+      case_no: caseNo,
+      doc_type: docType,
+      custom_content: customContent,
+      custom_title: customTitle,
+    }),
   });
   if (!res.ok) throw new Error("Failed to generate DOCX");
 

@@ -3,13 +3,25 @@ import re
 from typing import Any, Dict, List, Optional
 from google import genai
 from google.genai import types
-from app.config import GEMINI_API_KEY, GEMINI_MODEL
+from app.config import GEMINI_API_KEY, GEMINI_MODEL, LANGFUSE_ENABLED, LANGSMITH_TRACING_ENABLED, init_langfuse
+from langfuse import get_client, observe, propagate_attributes
+from langsmith import traceable, wrappers
 
 
 def _get_client() -> Optional[genai.Client]:
     if not GEMINI_API_KEY or "your_gemini_api_key" in GEMINI_API_KEY:
         return None
-    return genai.Client(api_key=GEMINI_API_KEY)
+    init_langfuse()
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    if LANGSMITH_TRACING_ENABLED:
+        return wrappers.wrap_gemini(
+            client,
+            tracing_extra={
+                "tags": ["dowr-odisha", "gemini"],
+                "metadata": {"model": GEMINI_MODEL},
+            },
+        )
+    return client
 
 
 def _fallback_analysis(case_meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -341,8 +353,29 @@ def _build_structured_sections(case_meta: Dict[str, Any], base_analysis: Dict[st
     }
 
 
+@observe(name="generate-case-analysis", as_type="chain", capture_input=False, capture_output=False)
+@traceable(name="generate_case_analysis", run_type="chain")
 def generate_case_analysis(case_meta: Dict[str, Any], extracted_text: str) -> Dict[str, Any]:
     """Use Gemini to generate structured 1-page analysis + 5-part tabular sections, with safe fallback."""
+    case_no = case_meta.get("case_no", "")
+    category = case_meta.get("category", "")
+    with propagate_attributes(
+        tags=["dowr-odisha", "case-analysis"],
+        metadata={"case_no": case_no, "category": category, "feature": "case-analysis"},
+    ):
+        if LANGFUSE_ENABLED:
+            get_client().update_current_span(
+                input={"case_no": case_no, "category": category, "text_length": len(extracted_text)}
+            )
+        result = _run_case_analysis(case_meta, extracted_text)
+        if LANGFUSE_ENABLED:
+            get_client().update_current_span(
+                output={"summary": result.get("summary", ""), "priority": result.get("priority", "")}
+            )
+        return result
+
+
+def _run_case_analysis(case_meta: Dict[str, Any], extracted_text: str) -> Dict[str, Any]:
     fallback = _fallback_analysis(case_meta)
     client = _get_client()
     if client is None:
@@ -410,12 +443,183 @@ Return a valid JSON object with EXACTLY these keys:
         return fallback
 
 
+DRAFT_TYPE_LABELS: Dict[str, str] = {
+    "counter_affidavit": "Counter Affidavit",
+    "showcause_affidavit": "Showcause Affidavit",
+    "compliance_affidavit": "Compliance Affidavit",
+    "written_instructions": "Written Instructions to Government Advocate",
+    "time_petition": "Time Petition",
+    "para_wise_reply": "Para-Wise Comments / Reply",
+    "requisition_letter": "Information Requisition Letter",
+}
+
+
+def detect_draft_intent(
+    question: str,
+    mode: str = "auto",
+    draft_type: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
+    """Determine whether the chat turn is a drafting request and infer the document type."""
+    q = question.lower()
+    normalized_type = draft_type if draft_type in DRAFT_TYPE_LABELS else None
+
+    if mode == "qa":
+        return False, None
+
+    draft_keywords = (
+        "draft", "prepare", "write", "compose", "affidavit", "time petition",
+        "para-wise", "parawise", "written instruction", "requisition",
+        "showcause", "show cause", "compliance report", "prayer",
+        "reply to petition", "refine", "rewrite", "make paragraph", "make para",
+    )
+    is_draft = mode == "draft" or any(k in q for k in draft_keywords)
+    if not is_draft:
+        return False, None
+
+    if normalized_type:
+        return True, normalized_type
+
+    if "time petition" in q or "extension of time" in q or "weeks time" in q:
+        return True, "time_petition"
+    if "compliance" in q:
+        return True, "compliance_affidavit"
+    if "showcause" in q or "show cause" in q:
+        return True, "showcause_affidavit"
+    if "written instruction" in q or "ag" in q or "advocate general" in q:
+        return True, "written_instructions"
+    if "requisition" in q:
+        return True, "requisition_letter"
+    if "para-wise" in q or "parawise" in q or "para wise" in q:
+        return True, "para_wise_reply"
+    return True, "counter_affidavit"
+
+
 def _clean_answer_text(text: str) -> str:
     """Remove raw markdown symbols so chat answers render cleanly as plain text."""
     text = re.sub(r"^#{1,6}\s*", "", text, flags=re.MULTILINE)
     text = text.replace("**", "").replace("__", "").replace("`", "")
     text = re.sub(r"^\s*\*\s+", "- ", text, flags=re.MULTILINE)
     return text.strip()
+
+
+def _fallback_court_draft(
+    case_record: Dict[str, Any],
+    doc_type: str,
+    question: str,
+    retrieved_chunks: List[Dict[str, Any]],
+) -> str:
+    case_no = case_record["case_no"]
+    category = case_record.get("category", "WP(C)")
+    petitioner = case_record.get("petitioner", "Petitioner")
+    division = case_record.get("concerned_division", "Concerned Division")
+    office = case_record.get("office_name", "Department of Water Resources")
+    status = case_record.get("status", "Pending")
+    next_hearing = case_record.get("next_hearing_date", "Not Scheduled")
+    referred = case_record.get("referred_case", "")
+    analysis = case_record.get("ai_analysis", {})
+    doc_label = DRAFT_TYPE_LABELS.get(doc_type, "Court Submission")
+
+    if doc_type in ("written_instructions", "requisition_letter"):
+        return (
+            f"GOVERNMENT OF ODISHA\n"
+            f"DEPARTMENT OF WATER RESOURCES ({office})\n\n"
+            f"Subject: {doc_label} in {case_no} ({petitioner} vs. State of Odisha & Others)\n\n"
+            f"Sir/Madam,\n\n"
+            f"With utmost respect, I am directed to furnish the following factual instructions in respect of "
+            f"{case_no} ({category}), presently at stage '{status}' (Next Hearing: {next_hearing}), "
+            f"for kind perusal and necessary submission before the Hon'ble High Court of Orissa:\n\n"
+            f"1. Brief Background: {analysis.get('summary', 'Matter pertains to departmental action under review.')}\n\n"
+            f"2. Concerned Division & Pending Action: {division} has been instructed to ensure: "
+            f"{analysis.get('pending_action', 'Submission of verified records and para-wise comments.')}\n\n"
+            f"3. Key Court Directions:\n"
+            + "\n".join(f"   - {d}" for d in analysis.get("court_directions", ["Comply with Hon'ble Court orders."]))
+            + "\n\nIt is respectfully requested that the above position may kindly be placed before the Hon'ble Court.\n\n"
+            f"Yours faithfully,\n"
+            f"Authorized Officer, {division}\n"
+            f"Department of Water Resources, Govt. of Odisha"
+        )
+
+    chronology_lines = "\n".join(
+        f"   ({chr(97 + i)}) {item}" for i, item in enumerate(analysis.get("chronology", [])[:4])
+    )
+    excerpt_line = (
+        retrieved_chunks[0]["text"][:350].replace("\n", " ")
+        if retrieved_chunks
+        else analysis.get("summary", "")
+    )
+    prayer_text = (
+        "grant four (4) weeks' further time to the Opposite Parties/Contemnors to file the detailed compliance/counter affidavit"
+        if doc_type == "time_petition"
+        else "accept this humble submission on record, dispense with any personal appearance, and pass such other order(s) as Your Lordships may deem fit and proper"
+    )
+
+    return (
+        f"IN THE HIGH COURT OF ORISSA AT CUTTACK\n"
+        f"{case_no} ({category})\n\n"
+        f"IN THE MATTER OF:\n"
+        f"{petitioner} ... Petitioner\n"
+        f"- VERSUS -\n"
+        f"State of Odisha & Others (Department of Water Resources) ... Opposite Parties\n\n"
+        f"{doc_label.upper()} ON BEHALF OF THE OPPOSITE PARTIES\n\n"
+        f"MOST RESPECTFULLY SHOWETH:\n\n"
+        f"1. That the deponent, representing {division}, {office}, is duly authorized and competent to swear this "
+        f"{doc_label} on behalf of the Opposite Parties based on official records.\n\n"
+        f"2. That the deponent begs to submit with utmost respect and humility that the Opposite Parties hold the "
+        f"orders of this Hon'ble Court in the highest esteem and have no intention whatsoever to disobey any direction"
+        f"{f' passed in {referred}' if referred else ''}.\n\n"
+        f"3. That the brief factual position emerging from the case records is humbly submitted as under:\n"
+        f"{chronology_lines or '   (a) The matter is currently under active departmental examination.'}\n\n"
+        f"4. That as per the case record ({excerpt_line}), necessary steps are being expedited: "
+        f"{analysis.get('pending_action', 'Verification of records is underway.')}\n\n"
+        f"PRAYER\n"
+        f"In the premises aforesaid, it is most humbly prayed that Your Lordships may graciously be pleased to "
+        f"{prayer_text}, in the interest of justice.\n\n"
+        f"And for this act of kindness, the Opposite Parties shall, as in duty bound, ever pray.\n\n"
+        f"VERIFICATION\n"
+        f"I, the deponent above named, do hereby verify that the facts stated above are true to the best of my "
+        f"knowledge and based on official records.\n\n"
+        f"DEPONENT\n"
+        f"({division}, DoWR, Govt. of Odisha)\n"
+        f"[Note: Preliminary AI draft — verify all dates and annexures before filing.]"
+    )
+
+
+def _build_court_draft_instruction(case_record: Dict[str, Any], doc_type: str) -> str:
+    case_no = case_record["case_no"]
+    category = case_record.get("category", "WP(C)")
+    doc_label = DRAFT_TYPE_LABELS.get(doc_type, "Court Submission")
+
+    if doc_type in ("written_instructions", "requisition_letter"):
+        structure = (
+            "Structure it as an official Government of Odisha / DoWR formal communication with: "
+            "1) Header & Subject with Case No. and Parties, "
+            "2) Respectful opening, "
+            "3) Numbered factual points & para-wise inputs citing exact dates, memo/letter numbers, and [DocName - Page X], "
+            "4) Respectful closing and official sign-off block."
+        )
+    else:
+        structure = (
+            "Structure it strictly in Orissa High Court pleading format: "
+            "1) Cause Title: 'IN THE HIGH COURT OF ORISSA AT CUTTACK', Case No., Petitioner vs. State of Odisha & Others, "
+            f"2) Document Heading: '{doc_label.upper()} ON BEHALF OF THE OPPOSITE PARTIES', "
+            "3) 'MOST RESPECTFULLY SHOWETH:', "
+            "4) Numbered paragraphs (1., 2., 3., ...) written in humble, deferential third-person legal prose "
+            "('That the deponent begs to submit with utmost respect...', 'That in humble compliance with...'), "
+            "analyzing the case documents and citing exact dates, annexures, order numbers, and [DocName - Page X], "
+            "5) Formal 'PRAYER' ('In the premises aforesaid, it is most humbly prayed that Your Lordships may graciously be pleased to...'), "
+            "6) 'VERIFICATION' and 'DEPONENT' placeholder block."
+        )
+
+    return (
+        f"You are a senior Government Legal Draftsman for the Department of Water Resources (DoWR), Govt. of Odisha. "
+        f"You are strictly scoped to Case No: {case_no} (Category: {category}). "
+        f"The user wants to draft a {doc_label}. Analyze all provided case metadata, chronology, court directions, and "
+        f"document excerpts carefully, and produce a complete, humble, court-ready draft. "
+        f"{structure} "
+        f"Never invent facts, dates, or letter numbers not present in the provided records—if a specific detail is missing, "
+        f"use a clear bracketed placeholder like [Insert Memo No./Date]. "
+        f"Write in clean plain text only: do NOT use markdown symbols such as **, ##, *, or backticks."
+    )
 
 
 def _smart_fallback_answer(case_record: Dict[str, Any], question: str, retrieved_chunks: List[Dict[str, Any]]) -> str:
@@ -454,14 +658,64 @@ def _smart_fallback_answer(case_record: Dict[str, Any], question: str, retrieved
     )
 
 
+@observe(name="answer-case-question", as_type="chain", capture_input=False, capture_output=False)
+@traceable(name="answer_case_question", run_type="chain")
 def answer_case_question(
     case_record: Dict[str, Any],
     question: str,
     retrieved_chunks: List[Dict[str, Any]],
     precedent_chunks: Optional[List[Dict[str, Any]]] = None,
+    mode: str = "auto",
+    draft_type: Optional[str] = None,
+    history: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
-    """Answer a user question strictly grounded in the selected case_no."""
+    """Answer a user question or draft a humble court-ready document scoped to the selected case_no."""
     case_no = case_record["case_no"]
+    is_draft, suggested_doc_type = detect_draft_intent(question, mode=mode, draft_type=draft_type)
+    if LANGFUSE_ENABLED:
+        get_client().update_current_span(
+            input={
+                "case_no": case_no,
+                "question": question,
+                "num_chunks": len(retrieved_chunks),
+                "mode": mode,
+            },
+            metadata={
+                "is_draft": is_draft,
+                "suggested_doc_type": suggested_doc_type or "",
+            },
+        )
+    result = _run_answer_case_question(
+        case_record=case_record,
+        question=question,
+        retrieved_chunks=retrieved_chunks,
+        precedent_chunks=precedent_chunks,
+        mode=mode,
+        draft_type=draft_type,
+        history=history,
+        is_draft=is_draft,
+        suggested_doc_type=suggested_doc_type,
+    )
+    if LANGFUSE_ENABLED:
+        get_client().update_current_span(
+            output={"answer": result.get("answer", ""), "model": result.get("model", "")}
+        )
+    return result
+
+
+def _run_answer_case_question(
+    case_record: Dict[str, Any],
+    question: str,
+    retrieved_chunks: List[Dict[str, Any]],
+    precedent_chunks: Optional[List[Dict[str, Any]]] = None,
+    mode: str = "auto",
+    draft_type: Optional[str] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+    is_draft: bool = False,
+    suggested_doc_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    case_no = case_record["case_no"]
+
     citations = [
         {"doc_name": ch["doc_name"], "page": ch["page"]}
         for ch in retrieved_chunks
@@ -472,7 +726,7 @@ def answer_case_question(
         for ch in retrieved_chunks
     )
     if not context_blocks:
-        context_blocks = case_record.get("extracted_pdf_text", "")[:12000]
+        context_blocks = case_record.get("extracted_pdf_text", "")[:14000]
 
     precedent_text = ""
     if precedent_chunks:
@@ -481,22 +735,45 @@ def answer_case_question(
             for ch in precedent_chunks
         )
 
-    client = _get_client()
-    if client is None:
+    history_text = ""
+    if history:
+        recent = history[-6:]
+        formatted_turns = "\n".join(
+            f"{'User' if h.get('role') == 'user' else 'Assistant'}: {h.get('text', '')[:1500]}"
+            for h in recent
+            if h.get("text")
+        )
+        if formatted_turns:
+            history_text = f"\n\nRecent Conversation History (for context/refinement):\n{formatted_turns}\n"
+
+    def _fallback_response() -> Dict[str, Any]:
+        if is_draft and suggested_doc_type:
+            raw = _fallback_court_draft(case_record, suggested_doc_type, question, retrieved_chunks)
+        else:
+            raw = _smart_fallback_answer(case_record, question, retrieved_chunks)
         return {
             "case_no": case_no,
-            "answer": _clean_answer_text(_smart_fallback_answer(case_record, question, retrieved_chunks)),
+            "answer": _clean_answer_text(raw),
             "citations": citations,
             "model": f"{GEMINI_MODEL} (fallback)",
+            "is_draft": is_draft,
+            "suggested_doc_type": suggested_doc_type,
         }
 
-    system_instruction = (
-        f"You are the DoWR Odisha Legal AI Assistant. You are strictly scoped to Case No: {case_no} "
-        f"(Category: {case_record.get('category')}). Answer the user's specific question directly and accurately "
-        f"from this case's records. Never mix facts from other cases unless explicitly listed under "
-        f"'Related Other Cases'. Write in clean plain text only: do NOT use markdown symbols such as **, ##, *, "
-        f"or backticks. Use short paragraphs or numbered points, and cite sources inline like [DocName - Page X]."
-    )
+    client = _get_client()
+    if client is None:
+        return _fallback_response()
+
+    if is_draft and suggested_doc_type:
+        system_instruction = _build_court_draft_instruction(case_record, suggested_doc_type)
+    else:
+        system_instruction = (
+            f"You are the DoWR Odisha Legal AI Assistant. You are strictly scoped to Case No: {case_no} "
+            f"(Category: {case_record.get('category')}). Answer the user's specific question directly and accurately "
+            f"from this case's records. Never mix facts from other cases unless explicitly listed under "
+            f"'Related Other Cases'. Write in clean plain text only: do NOT use markdown symbols such as **, ##, *, "
+            f"or backticks. Use short paragraphs or numbered points, and cite sources inline like [DocName - Page X]."
+        )
 
     user_prompt = f"""Case Metadata:
 - Case No: {case_no}
@@ -513,9 +790,8 @@ def answer_case_question(
 
 Retrieved Document Excerpts for {case_no}:
 {context_blocks}
-{precedent_text}
-
-User Question: {question}
+{precedent_text}{history_text}
+User Request: {question}
 """
     try:
         response = client.models.generate_content(
@@ -523,7 +799,7 @@ User Question: {question}
             contents=user_prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,
-                temperature=0.2,
+                temperature=0.25 if is_draft else 0.2,
             ),
         )
         raw_answer = (response.text or "No response generated.").strip()
@@ -532,11 +808,8 @@ User Question: {question}
             "answer": _clean_answer_text(raw_answer),
             "citations": citations,
             "model": GEMINI_MODEL,
+            "is_draft": is_draft,
+            "suggested_doc_type": suggested_doc_type,
         }
     except Exception:
-        return {
-            "case_no": case_no,
-            "answer": _clean_answer_text(_smart_fallback_answer(case_record, question, retrieved_chunks)),
-            "citations": citations,
-            "model": f"{GEMINI_MODEL} (fallback)",
-        }
+        return _fallback_response()
